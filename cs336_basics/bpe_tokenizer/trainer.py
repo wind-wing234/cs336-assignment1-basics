@@ -9,6 +9,19 @@ import heapq
 
 from cs336_basics.bpe_tokenizer.pre_tokenizer import PreTokenizer
 
+
+"""
+官方的要求是频次相同时，选字典序最大的
+heapq 在 Python 里是一个最小堆,当是平局时，弹出字典序小的
+Python 在判断“谁更小”时，会调用对象的 < 方法（即 __lt__）。我们可以自己写一个类，把比较结果反过来！
+"""
+class ReversePair(tuple):
+    def __lt__(self, other):
+        # 正常情况下是 self < other，我们把它反过来，变成 self > other
+        return tuple(self) > tuple(other)
+
+
+
 class BPETrainer:
     def __init__(self, vocab_size: int, special_tokens: list[str]):
         """
@@ -36,7 +49,8 @@ class BPETrainer:
         #     return int.from_bytes(b, byteorder='big')
         # inverted_pair = (-bytes_to_lex_int(pair[0]), -bytes_to_lex_int(pair[1]))
         # TODO：这里freq时排序有问题，插入不符合字典序
-        heapq.heappush(self.freq_max_heap, (-freq, pair))
+         heapq.heappush(self.freq_max_heap, (-freq, ReversePair(pair)))
+
     
     def _pop_pair_from_heap(self) -> Tuple[bytes, bytes]:
         """从最大堆中弹出频率最高的字节对"""
@@ -174,9 +188,7 @@ class BPETrainer:
     def train(self, input_path: str) -> Tuple[Dict[int, bytes], List[Tuple[bytes, bytes]]]:
         """训练BPE模型"""
         # 读取语料
-        for docs in self.preprocessor.read_corpus(input_path):
-            # 预分词，建立词频字典
-            word_freq = self.preprocessor.build_word_frequency(docs)
+        word_freq = self.preprocessor.compute_word_frequency(input_path)
         
         # BPE训练开始
         
