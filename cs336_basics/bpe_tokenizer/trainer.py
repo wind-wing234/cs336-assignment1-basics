@@ -283,12 +283,13 @@ if __name__ == "__main__":
     vocab_size = 10000
     special_tokens = ["<|endoftext|>"]
     trainer = BPETrainer(vocab_size, special_tokens)
-    token_vocab, merges = trainer.train(input_path)
+
+    #性能分析，调试的时候用
     # cProfile.run('trainer.train(input_path)', 'tokenizer_stats') 
     # p = pstats.Stats('tokenizer_stats')
     # p.strip_dirs().sort_stats(pstats.SortKey.CUMULATIVE).print_stats(20)
-    trainer.to_files("./data/output/TinyStories_train_10000_token_vocab.bin", "./data/output/TinyStories_train_10000_merges.bin")
-
+    token_vocab, merges = trainer.train(input_path)
+    trainer.to_files("./data/TinyStories_train_10000_token_vocab.bin", "./data/TinyStories_train_10000_merges.bin")
     # print("Token Vocabulary:")
     # for idx, token in token_vocab.items():
     #     if isinstance(token, bytes):
