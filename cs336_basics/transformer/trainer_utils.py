@@ -6,34 +6,30 @@ from torch import nn
 import numpy.typing as npt
 import numpy as np
 from einops import einsum, rearrange
+from jaxtyping import Float,Int
+from torch import Tensor
 
-def cross_entropy(logits_i: torch.Tensor, target_i: torch.Tensor) -> torch.Tensor:
+#交叉熵损失函数ignore_index=9999（当词表是10000时）,是"<|endoftext|>"的id
+def cross_entropy(inputs:Float[Tensor,"batch_size vocab_size"],targets:Int[Tensor," batch_size"],ignore_index=9999)-> Float[Tensor, ""]:
     """
-    计算单个样本中单个词的交叉熵
-
-    Args:
-        logits_i: [1:x_{i}]计算出的未归一化logits向量 (batch_size, ..., vocab_size)
-        target_i: 表示logits中第几个是正确答案 (batch_size, ...)
-
-    Returns:
-        torch.Tensor: 平均交叉熵
+    inputs:形状(B,V)的logits，每一行是一个样本在整个词表上每个token的预测分数。
+    targets:形状(B,)的整数标签，每个值在[0,V-1]内，表示样本正确的下一个token的ID
+    返回值：标量损失，是所有样本交叉熵的平均值。
     """
-    # 原式：-log{ softmax(logits_i)[target_i] } 
-    # 拆开softmax并化简：-logits[target_i] + log(sum(exp(logits_i)))
-    
-    # 对多维度输入reshape
-    logits_i_reshaped = rearrange(logits_i, "b ... v -> (b ...) v")  # (batch_size, vocab_size)
-    target_i_reshaped = rearrange(target_i, "b ... -> (b ...)")  # (batch_size,)
+    ##计算数值稳定的log-softmax
+    #减去最大值
+    max_val=inputs.max(dim=-1,keepdim=True).values
+    shifted=inputs-max_val
+    #计算log_softmax
+    log_sum_exp=shifted.exp().sum(dim=-1,keepdim=True).log()
+    log_probs=shifted-log_sum_exp
 
-    # 对logits预处理，减去每个样本中的最大logit，防止上溢
-    logits_i_stable = logits_i_reshaped - logits_i_reshaped.max(dim=-1, keepdim=True).values
-
-    # 计算交叉熵
-    targets_logit = logits_i_stable.gather(1, target_i_reshaped.unsqueeze(1)).squeeze(1)
-    log_sum_exp = torch.log(torch.sum(torch.exp(logits_i_stable), dim=-1))
-    loss = -targets_logit + log_sum_exp
-    # 平均交叉熵
-    return loss.mean()
+    ##构造掩码
+    mask=(targets!=ignore_index)    #不等于ignore_index，bool值为True
+    #去除padding位置
+    nll_valid=-log_probs.gather(-1,targets.unsqueeze(-1)).squeeze(-1)
+    nll_valid=nll_valid[mask]
+    return nll_valid.mean()
 
     # log_probs = torch.nn.functional.log_softmax(logits_i, dim=-1)
     # loss = torch.nn.functional.nll_loss(log_probs, target_i)

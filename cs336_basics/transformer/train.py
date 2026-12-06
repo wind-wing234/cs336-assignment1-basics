@@ -1,4 +1,6 @@
 import torch
+import random
+import os
 import numpy as np
 import numpy.typing as npt
 import wandb
@@ -8,8 +10,32 @@ from loguru import logger
 import cs336_basics.transformer.trainer_utils as utils
 import cs336_basics.transformer.module as module
 
+
+def set_seed(seed:int)->None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+
+def load_tokens(path,vocab_size):
+    dtype=np.uint16 if vocab_size<=65536 else np.uint32
+    #建立虚拟内存映射，要用到某个token时，再读入
+    return np.memmap(path,dtype=dtype,mode="r")
+
+def count_tokens(path:str,vocab_size:int)->int:
+    itemsize=2 if vocab_size<= 65536 else 4
+    size=os.path.getsize(path)
+    assert size%itemsize ==0 ,f"文件大小{size}不是{itemsize}的整数倍，可能被截断"
+    return size//itemsize
+
+
 if __name__ == "__main__":
-    logger.add("./data/log/train_v0.log", rotation="1 day", retention="7 days", level="INFO")
+    #logger.add("./data/log/train_v0.log", rotation="1 day", retention="7 days", level="INFO")
+    logger.add("/data/user_data/liuzheng/project/cs336-assignment1-basics/data/log/train_v0.log", rotation="1 day", retention="7 days", level="INFO")
+
+    SEED=1337
+    set_seed(SEED)
+
 
     # 设置所有超参数
     # 模型参数
@@ -19,33 +45,36 @@ if __name__ == "__main__":
         "num_layers": 4,          # Transformer Block数
         "num_heads": 16,          # 注意力头数
         "d_model": 512,           # 嵌入空间维度
-        "d_ff": 1344,             # 前馈网络维度
+        "d_ff": 512*4,             # 前馈网络维度
         "rope_theta": 10000,      # RoPE参数
+        "device":"cuda:0" if torch.cuda.is_available() else "cpu"
     }
     
     # 优化器参数
     optim_config = {
         "lr": 3e-4,               # 学习率
         "weight_decay": 1e-2,     # 权重衰减
-        "betas": (0.9, 0.999),    # AdamW的beta参数
+        "betas": (0.9, 0.99),    # AdamW的beta参数
         "max_norm": 1.0,          # 梯度裁剪的最大范数
     }
     
     # 训练参数
     train_config = {
-        "batch_size": 16,         # 批次大小
+        "batch_size": 256,         # 批次大小
         "total_epochs": 0.5,      # 训练轮数
         "checkpoint_freq": 2000,  # 每隔多少步保存一次检查点
         "log_freq": 10,           # 每隔多少步记录一次日志
         "val_freq": 400,          # 每隔多少步在验证集上评估
         "val_batch_size": 16,     # 验证时的批次大小
-        "val_batches": 20,        # 验证时使用的批次数量
+        "val_batches": 100,        # 验证时使用的批次数量
+        "warmup_fraction":0.05,     #总的训练步数中，占据warmup步数的比例
+        "min_lr_ratio":0.01,        #学习率衰减中的最小是最大值的多少倍
     }
     
     # 数据路径
     data_paths = {
-        "training_dataset_path": "./data/token/TinyStories_train_10000_token_ids.npy",
-        "validation_dataset_path": "./data/token/TinyStories_valid_10000_token_ids.npy",  # 验证集路径
+        "training_dataset_path": "./data/TinyStories_train_10000_token_ids.bin",
+        "validation_dataset_path": "./data/TinyStories_valid_10000_token_ids.bin",  # 验证集路径
         "checkpoint_load_path": None,  # 模型检查点路径
         "checkpoint_save_format": "./data/model/checkpoint_v0_{}.pt",  # 检查点保存路径格式
         "final_model_path": "./data/model/final_model_v0.pt",  # 最终模型保存路径
@@ -67,16 +96,18 @@ if __name__ == "__main__":
     
     # 初始化模型
     logger.info("开始初始化模型...")
-    model = module.TransformerLM(
-        vocab_size=model_config["vocab_size"],
-        context_length=model_config["context_length"],
-        num_layers=model_config["num_layers"],
-        num_heads=model_config["num_heads"],
-        d_model=model_config["d_model"],
-        d_ff=model_config["d_ff"],
-        rope_theta=model_config["rope_theta"],
-        device=device,
-    )
+    model=module.TransformerLM(**model_config)
+    model.to(device)
+    #model = module.TransformerLM(
+    #    vocab_size=model_config["vocab_size"],
+    #    context_length=model_config["context_length"],
+    #    num_layers=model_config["num_layers"],
+    #    num_heads=model_config["num_heads"],
+    #    d_model=model_config["d_model"],
+    #    d_ff=model_config["d_ff"],
+    #    rope_theta=model_config["rope_theta"],
+    #    device=device,
+    #)
     logger.info("模型初始化完成。")
 
     # 初始化优化器
@@ -105,15 +136,18 @@ if __name__ == "__main__":
     
     # 加载数据集
     logger.info(f"开始加载数据集，训练集：{data_paths['training_dataset_path']}, 验证集：{data_paths['validation_dataset_path']}")
-    training_dataset = np.load(data_paths['training_dataset_path'], mmap_mode='r+') # 使用内存映射
-    validation_dataset = None
-    if data_paths['validation_dataset_path']:
-        validation_dataset = np.load(data_paths['validation_dataset_path'], mmap_mode='r+')
+    training_dataset=load_tokens(data_paths["training_dataset_path"],model_config["vocab_size"])
+    validation_dataset=(
+        load_tokens(data_paths["validation_dataset_path"],model_config["vocab_size"])
+        if data_paths["validation_dataset_path"] else None
+    )
     logger.info("数据集加载完成")
 
     # 计算训练所需step
-    total_tokens = training_dataset.shape[0]
+    total_tokens=count_tokens(data_paths["training_dataset_path"],model_config["vocab_size"])
     total_steps = int(train_config["total_epochs"] * total_tokens) // (train_config["batch_size"] * model_config["context_length"])
+    warmup_iters=int(train_config["warmup_fraction"]*total_steps)
+    
     logger.info(f"总token数: {total_tokens}, 训练轮数: {train_config['total_epochs']}, batch大小: {train_config['batch_size']}, 上下文长度: {model_config['context_length']}")
     logger.info(f"总训练步数: {total_steps}")
 
@@ -127,7 +161,7 @@ if __name__ == "__main__":
         lr_now = utils.learning_rate_cosine_schedule(
             it=step,
             max_learning_rate=optim_config["lr"],
-            min_learning_rate=optim_config["lr"] * 0.01,
+            min_learning_rate=optim_config["lr"] *train_config["min_lr_ratio"],
             warmup_iters=int(0.05 * total_steps),
             cosine_cycle_iters=total_steps,
         )
@@ -193,7 +227,7 @@ if __name__ == "__main__":
     logger.info("模型训练完成。")
     
     # 保存最终模型
-    logger.info(f"正在保存最终模型到: {data_paths["final_model_path"]}")
+    logger.info(f"正在保存最终模型到: {data_paths['final_model_path']}")
     utils.save_checkpoint(
         model=model,
         optimizer=optimizer,

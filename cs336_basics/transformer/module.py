@@ -58,6 +58,9 @@ class Embedding(nn.Module):
         """
         batch_size = x.shape[0]
         return torch.stack([torch.index_select(self.weight, dim=0, index=x[i]) for i in range(batch_size)])
+def SiLu(x):
+    y=x*torch.sigmoid(x)
+    return y
 
 class RMSNorm(nn.Module):
     """

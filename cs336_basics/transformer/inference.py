@@ -18,35 +18,25 @@ def nucleus_sampling(probs, top_p):
         top_p: 浮点数，表示累积概率的阈值（0.0 < top_p <= 1.0）
         
     Return:
-        修正后的概率分布，形状与输入相同
+        next_token_id
     """
-    # 对每个样本的每个token的概率进行排序（降序）
-    sorted_probs, sorted_indices = torch.sort(probs, descending=True, dim=-1)
-    
-    # 计算累积概率序列
-    cumulative_probs = torch.cumsum(sorted_probs, dim=-1)
-    
-    # 找出累积概率小于等于top_p的索引，将其掩码标为True
-    nucleus_mask = cumulative_probs <= top_p
-    
-    # 如果概率最高的token就大于top-p，会导致全为False
-    # 这里要确保至少保留概率最高的token
-    nucleus_mask[:, 0] = True
-    
-    # 对于掩码为False的位置（概率较低的token），将其概率设为0
-    sorted_probs_fixed = sorted_probs * nucleus_mask
-    
-    # 重新归一化概率分布
-    sorted_probs_sum = torch.sum(sorted_probs_fixed, dim=-1, keepdim=True)
-    sorted_probs_normalized = sorted_probs_fixed / sorted_probs_sum
-    
-    # 将排序后的概率分布映射回原始顺序
-    probs_filtered = torch.zeros_like(probs)
-    
-    # 使用scatter操作还原原始顺序
-    probs_filtered.scatter_(1, sorted_indices, sorted_probs_normalized)
-    
-    return probs_filtered
+    #升序排序,sorted_idx[j] = “排序后第 j 个位置的值，来自原始张量的第几个位置”；
+    sorted_probs,sorted_idx=torch.sort(probs,descending=False,dim=-1)  
+
+    #计算累积概率序列
+    cum=torch.cumsum(sorted_probs,dim=-1)
+
+    #找截断位置，小于1-p的需要丢弃(概率置为0)
+    mask=cum<(1.0-top_p)
+
+    sorted_probs=sorted_probs.masked_fill(mask,0.0)
+    sorted_probs=sorted_probs/sorted_probs.sum(dim=-1,keepdim=True)
+
+    #得到排序后的索引
+    sampled_sorted_idx=torch.multinomial(sorted_probs,num_samples=1)#按权重无放回采样
+
+    token_id=sorted_idx.gather(-1,sampled_sorted_idx)
+    return token_id
 
 
 
@@ -57,7 +47,7 @@ if __name__ == "__main__":
                "Tom and Lily are best friends.",]
     
     max_new_tokens = 128
-    temperature = 1.2
+    temperature = 0.9
     top_p = 0.9
 
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
@@ -68,8 +58,8 @@ if __name__ == "__main__":
 
     # 初始化分词器
     tokenizer = BPETokenizer.from_files(
-        vocab_filepath="./data/token/TinyStories_train_10000_token_vocab.bin",
-        mergers_filepath="./data/token/TinyStories_train_10000_merges.bin",
+        vocab_filepath="./data/TinyStories_train_10000_token_vocab.bin",
+        mergers_filepath="./data/TinyStories_train_10000_merges.bin",
         special_tokens=["<|endoftext|>"]
     )
 
@@ -80,14 +70,14 @@ if __name__ == "__main__":
         num_layers=4,
         num_heads=16,
         d_model=512,
-        d_ff=1344,
+        d_ff=512*4,
         rope_theta=10000,
         device=device
     )
 
     # 加载模型参数
     load_checkpoint(
-        src="./data/model/checkpoint_v0_16000.pt",
+        src="./data/model/final_model_v0.pt",
         model=model,
         optimizer=None  
     )
@@ -119,10 +109,8 @@ if __name__ == "__main__":
         device=device
     )
     for i, input_id in enumerate(inputs_ids):
-        padded_inputs[i, :len(input_id)] = input_id
+        padded_inputs[i, :len(input_id)] = input_id.to(dtype=padded_inputs.dtype)
 
-
-    end_token_id = tokenizer.encode(end_token)[0]
     is_end = torch.zeros(padded_inputs.shape[0], dtype=torch.bool, device=device)  # 记录每个序列是否已经结束
 
     # 生成阶段
@@ -142,17 +130,15 @@ if __name__ == "__main__":
             probs = softmax(logits, dim=-1)
 
             # 使用top-p去除末尾概率
-            probs = nucleus_sampling(probs, top_p)
+            next_token_ids = nucleus_sampling(probs, top_p)
+            next_token_ids = next_token_ids.to(padded_inputs.dtype)
             
-            # 从概率分布中采样
-            next_token_ids = torch.multinomial(probs, num_samples=1).to(dtype=torch.int32) # (batch_size, 1) 
-
             # 将采样的token添加到输出中
             next_token_index = (len_inputs_ids + num).unsqueeze(1) # (batch_size, 1)
             padded_inputs.scatter_(1, next_token_index, next_token_ids)
 
             # 更新is_end标志
-            is_end = is_end | (next_token_ids == end_token_id)
+            is_end = is_end | (next_token_ids == pad_token_id)
             # 如果所有序列都已经结束，则提前退出
             if is_end.all():
                 break
@@ -161,7 +147,7 @@ if __name__ == "__main__":
     outputs = []
     for i in range(padded_inputs.shape[0]):
         output_ids = padded_inputs[i, len_inputs_ids[i]:].cpu().numpy()
-        output_text = tokenizer.decode(output_ids, end_token_id=end_token_id)
+        output_text = tokenizer.decode(output_ids, end_token_id=pad_token_id)
         outputs.append(output_text)
     
     print("Generated Outputs:")

@@ -128,7 +128,7 @@ class BPETokenizer:
         将文本编码为BPE token ID列表
         """
         # 预分词，把str转为list[bytes]
-        words = self.pre_tokenizer.pretokenize(text) # word是bytes
+        words = self.pre_tokenizer.pretokenize_iter([text]) # word是bytes
         ids = []
         for word in words:
             if word in self.special_token_bytes:
@@ -141,7 +141,7 @@ class BPETokenizer:
                 # 计算该词对应token ID序列
                 token_ids = self.calculate_token_ids(word)
                 self.word_to_ids[word] = token_ids  # 缓存结果
-                ids.extend(token_ids)
+                ids.extend(self.word_to_ids[word])
         return ids
     
     def encode_iterable(self, iterable: Iterable[str]) -> Iterable[int]:
